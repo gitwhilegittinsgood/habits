@@ -1,6 +1,6 @@
 // Offline cache. Serve from cache, then refresh the cache from the network.
 // A change to the app shows on the next launch after the one that fetched it.
-const CACHE = 'habits-v3';
+const CACHE = 'habits-v4';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-180.png', './icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener('activate', e => {

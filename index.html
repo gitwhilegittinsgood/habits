@@ -41,6 +41,10 @@ h1{font-size:32px;margin:0;font-weight:700}
 .day.sel{background:var(--card2)}
 .day.full .ring{background:var(--good)}
 .lstreak{color:var(--good);font-size:14px;margin-top:2px}
+.bk{margin:4px 16px 8px;padding:12px 14px;border-radius:14px;background:#3a2f12;border:1px solid #fbb315;font-size:15px}
+.bk .bt{display:flex;gap:8px;margin-top:10px}
+.bk button{flex:1;padding:9px;border-radius:10px;background:var(--card2)}
+.bk button.go{background:#fbb315;color:#191919;font-weight:600}
 .day.today span{color:var(--blue)}
 .sect{display:flex;justify-content:space-between;padding:10px 16px;border-bottom:1px solid var(--line);color:var(--text2);font-size:15px}
 .row{position:relative;overflow:hidden;border-bottom:1px solid #222;touch-action:pan-y}
@@ -196,6 +200,7 @@ function setLog(t, d, v){
   const L = S.logs[t.id] || (S.logs[t.id] = {});
   if (v === undefined) delete L[d]; else L[d] = v;
   if (d < t.start) t.start = d;
+  S.changes = (S.changes || 0) + 1;
   save();
 }
 // tap: blank -> done -> missed -> blank
@@ -233,6 +238,21 @@ function streakText(t, st){
 }
 const goalText = t => { const g = goalAt(t, pStart(today(), t.period));
   return t.period === 'day' ? 'Every day' : `${g} time${g>1?'s':''} a ${t.period}`; };
+
+/* ---------- backup prompt ---------- */
+// Data lives only on this device. Ask for a backup when there was never one,
+// or when the last one is 7+ days old and something changed since.
+// Local date and time, so day counts follow the phone's calendar, not UTC.
+const nowLocal = () => `${today()} ${new Date().toTimeString().slice(0,5)}`;
+const daysSince = iso => Math.floor((parse(today()) - parse(iso.slice(0,10))) / 864e5);
+function backupDue(){
+  if (!S.trackers.length || (S.snooze && S.snooze > today())) return '';
+  if (!S.lastBackup) return 'No backup yet. Your history exists only on this phone.';
+  const age = daysSince(S.lastBackup), n = S.changes || 0;
+  if (age >= 7 && n > 0) return `Last backup ${age} days ago. ${n} change${n>1?'s':''} since then are only on this phone.`;
+  return '';
+}
+const backupText = () => S.lastBackup ? `Last backup: ${S.lastBackup.slice(0,10)} (${daysSince(S.lastBackup)} days ago), ${S.changes || 0} changes since.` : 'Last backup: never.';
 
 /* ---------- main screen ---------- */
 // Days in a row with every habit logged (done or missed). Today counts once it is complete.
@@ -273,6 +293,7 @@ function render(){
     <header><div><h1>${title}</h1><div class="sub">${logN}/${tr.length} logged · ${doneN} done</div>${ls ? `<div class="lstreak">All logged ${ls} day${ls>1?'s':''} in a row</div>` : ''}</div>
       <div><button class="hbtn" data-act="settings" aria-label="Settings">${ICON.gear}</button><button class="hbtn primary" data-act="add" aria-label="Add habit">${ICON.plus}</button></div></header>
     <div class="strip" id="strip">${strip}</div>
+    ${backupDue() ? `<div class="bk">${backupDue()}<div class="bt"><button class="go" data-act="backup">Back up now</button><button data-act="snooze">Tomorrow</button></div></div>` : ''}
     <div class="sect"><span>Habits</span><span>${tr.length}</span></div>
     ${rows || '<div class="empty">No habits yet. Tap + to add one, or open Settings to restore a backup.</div>'}`;
   const sEl = document.getElementById('strip'); sEl.scrollLeft = sEl.scrollWidth;
@@ -285,6 +306,8 @@ document.getElementById('app').addEventListener('click', e => {
   else if (b.dataset.open) openDetail(b.dataset.open);
   else if (b.dataset.act === 'add') openEdit(null);
   else if (b.dataset.act === 'settings') openSettings();
+  else if (b.dataset.act === 'backup') exportBackup().then(render);
+  else if (b.dataset.act === 'snooze'){ S.snooze = addDays(today(), 1); save(); render(); }
 });
 
 /* ---------- swipe gestures ---------- */
@@ -472,6 +495,7 @@ function openSettings(){
       <button class="btn" data-s="import">Restore from backup file</button>
       <input type="file" id="imp" accept=".json,application/json" hidden>
       <div class="small">Your data lives only on this device: ${S.trackers.length} habits, ${days} logged days. Export a backup now and then and keep it in Files or iCloud Drive. Restoring replaces everything on this device.</div>
+      <div class="small" style="margin-top:8px">${backupText()}</div>
       <div class="small" id="persist"></div>
     </div>
     ${arch.length ? `<div class="card list"><div class="small">Archived habits</div>${arch.map(t => `<button data-s="open" data-id="${t.id}"><span>${esc(t.name)}</span><span class="small">${goalText(t)}</span></button>`).join('')}</div>` : ''}`);
@@ -491,7 +515,7 @@ sheet.addEventListener('click', async e => {
     S.trackers.push({id, name, period, archived:false, start:td, goals:[{from:pStart(td, period), n}], order:Math.max(0, ...S.trackers.map(t => t.order)) + 1});
     save(); closeSheet();
   } else if (s === 'open') openDetail(b.dataset.id);
-  else if (s === 'export') exportBackup();
+  else if (s === 'export') exportBackup().then(ok => ok && openSettings());
   else if (s === 'import') document.getElementById('imp').click();
 });
 sheet.addEventListener('change', async e => {
@@ -502,19 +526,25 @@ sheet.addEventListener('change', async e => {
     if (d.app !== 'habits' || !Array.isArray(d.trackers) || typeof d.logs !== 'object') throw new Error('This is not a Habits backup file.');
     const n = Object.values(d.logs).reduce((a, L) => a + Object.keys(L).length, 0);
     if (!confirm(`Restore ${d.trackers.length} habits and ${n} logged days? This replaces all data on this device.`)) return;
-    S = {app:'habits', version:1, trackers:d.trackers, logs:d.logs, notes:d.notes || {}};
+    // The file just restored is a backup of exactly this data.
+    S = {app:'habits', version:1, trackers:d.trackers, logs:d.logs, notes:d.notes || {}, lastBackup:nowLocal(), changes:0};
     save(); closeSheet();
   } catch (err){ alert('Restore failed: ' + err.message); }
 });
+// Returns true when the file was handed off (share sheet completed, or download started).
 async function exportBackup(){
   const name = `habits-backup-${today()}.json`;
-  const data = JSON.stringify({...S, exported:new Date().toISOString()});
+  const {snooze, ...keep} = S;
+  const data = JSON.stringify({...keep, exported:new Date().toISOString()});
   const file = new File([data], name, {type:'application/json'});
+  const done = () => { S.lastBackup = nowLocal(); S.changes = 0; S.snooze = undefined; save(); return true; };
   if (navigator.canShare && navigator.canShare({files:[file]})){
-    try { await navigator.share({files:[file], title:name}); return; } catch (e){ if (e.name === 'AbortError') return; }
+    try { await navigator.share({files:[file], title:name}); return done(); }
+    catch (e){ if (e.name === 'AbortError') return false; }
   }
   const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  return done();
 }
 
 /* refresh at midnight and when the app returns to the front */
