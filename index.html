@@ -39,6 +39,8 @@ h1{font-size:32px;margin:0;font-weight:700}
 .day b{display:block;font-size:17px;color:var(--text);font-weight:500;text-align:center;line-height:1}
 .day span{display:block;text-align:center;line-height:1.2}
 .day.sel{background:var(--card2)}
+.day.full .ring{background:var(--good)}
+.lstreak{color:var(--good);font-size:14px;margin-top:2px}
 .day.today span{color:var(--blue)}
 .sect{display:flex;justify-content:space-between;padding:10px 16px;border-bottom:1px solid var(--line);color:var(--text2);font-size:15px}
 .row{position:relative;overflow:hidden;border-bottom:1px solid #222;touch-action:pan-y}
@@ -233,18 +235,27 @@ const goalText = t => { const g = goalAt(t, pStart(today(), t.period));
   return t.period === 'day' ? 'Every day' : `${g} time${g>1?'s':''} a ${t.period}`; };
 
 /* ---------- main screen ---------- */
+// Days in a row with every habit logged (done or missed). Today counts once it is complete.
+function logStreak(tr){
+  const full = s => tr.some(t => t.start <= s) && tr.every(t => t.start > s || getLog(t, s) !== undefined);
+  let d = today(), n = 0;
+  if (!full(d)) d = addDays(d, -1);
+  while (n < 5000 && full(d)){ n++; d = addDays(d, -1); }
+  return n;
+}
 let selDay = today();
 function render(){
   const tr = active(), td = today();
   if (selDay > td) selDay = td;
   const doneN = tr.filter(t => getLog(t, selDay) === 1).length;
+  const logN = tr.filter(t => getLog(t, selDay) !== undefined).length, ls = logStreak(tr);
   const d = parse(selDay);
   const title = selDay === td ? 'Today' : `${WD[d.getDay()]} ${MON[d.getMonth()]} ${d.getDate()}`;
   let strip = '';
   for (let i = 20; i >= 0; i--){
     const s = addDays(td, -i), dd = parse(s);
-    const p = tr.length ? Math.round(100 * tr.filter(t => getLog(t, s) === 1).length / tr.length) : 0;
-    strip += `<button class="day${s===selDay?' sel':''}${s===td?' today':''}" data-day="${s}" style="--p:${p}" aria-label="${s}, ${p}% done">
+    const p = tr.length ? Math.round(100 * tr.filter(t => getLog(t, s) !== undefined).length / tr.length) : 0;
+    strip += `<button class="day${s===selDay?' sel':''}${s===td?' today':''}${p===100?' full':''}" data-day="${s}" style="--p:${p}" aria-label="${s}, ${p}% logged">
       <div class="ring"></div><div><span>${WD[dd.getDay()].toUpperCase()}</span><b>${dd.getDate()}</b></div></button>`;
   }
   let rows = '';
@@ -259,7 +270,7 @@ function render(){
     </div></div>`;
   }
   document.getElementById('app').innerHTML = `
-    <header><div><h1>${title}</h1><div class="sub">${doneN}/${tr.length} done</div></div>
+    <header><div><h1>${title}</h1><div class="sub">${logN}/${tr.length} logged · ${doneN} done</div>${ls ? `<div class="lstreak">All logged ${ls} day${ls>1?'s':''} in a row</div>` : ''}</div>
       <div><button class="hbtn" data-act="settings" aria-label="Settings">${ICON.gear}</button><button class="hbtn primary" data-act="add" aria-label="Add habit">${ICON.plus}</button></div></header>
     <div class="strip" id="strip">${strip}</div>
     <div class="sect"><span>Habits</span><span>${tr.length}</span></div>
