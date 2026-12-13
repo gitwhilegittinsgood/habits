@@ -539,10 +539,10 @@ sheet.addEventListener('change', async e => {
 });
 /* ---------- Garmin sleep import ---------- */
 // Reads Garmin export files (DI-Connect-Wellness/*sleepData.json).
-// A night is good if sleep started by 23:00 local time or the sleep score is >= 80.
+// A night is good if sleep started by 23:00 local time or the sleep score is >= 90.
 // Good nights set Bed By 11 to done. Nothing else changes: a done log is never
 // set to missed, and nights that are not good keep whatever was logged.
-const G_BED = 23 * 60, G_SCORE = 80;
+const G_BED = 23 * 60, G_SCORE = 90;
 function gTime(v){
   if (typeof v === 'number') return new Date(v);
   if (typeof v !== 'string' || !v) return null;
