@@ -494,6 +494,9 @@ function openSettings(){
       <button class="btn primary" data-s="export">Export backup</button>
       <button class="btn" data-s="import">Restore from backup file</button>
       <input type="file" id="imp" accept=".json,application/json" hidden>
+      <button class="btn" data-s="gcode">Paste Garmin code</button>
+      <button class="btn" data-s="garmin">Import Garmin sleep files</button>
+      <input type="file" id="gimp" accept=".json,application/json" multiple hidden>
       <div class="small">Your data lives only on this device: ${S.trackers.length} habits, ${days} logged days. Export a backup now and then and keep it in Files or iCloud Drive. Restoring replaces everything on this device.</div>
       <div class="small" style="margin-top:8px">${backupText()}</div>
       <div class="small" id="persist"></div>
@@ -517,9 +520,12 @@ sheet.addEventListener('click', async e => {
   } else if (s === 'open') openDetail(b.dataset.id);
   else if (s === 'export') exportBackup().then(ok => ok && openSettings());
   else if (s === 'import') document.getElementById('imp').click();
+  else if (s === 'garmin') document.getElementById('gimp').click();
+  else if (s === 'gcode') importGarminCode();
 });
 sheet.addEventListener('change', async e => {
   if (e.target.id === 'f-period'){ document.getElementById('f-goal').disabled = e.target.value === 'day'; return; }
+  if (e.target.id === 'gimp' && e.target.files.length){ await importGarmin([...e.target.files]); e.target.value = ''; return; }
   if (e.target.id !== 'imp' || !e.target.files[0]) return;
   try {
     const d = JSON.parse(await e.target.files[0].text());
@@ -531,6 +537,79 @@ sheet.addEventListener('change', async e => {
     save(); closeSheet();
   } catch (err){ alert('Restore failed: ' + err.message); }
 });
+/* ---------- Garmin sleep import ---------- */
+// Reads Garmin export files (DI-Connect-Wellness/*sleepData.json).
+// A night is good if sleep started by 23:00 local time or the sleep score is >= 80.
+// Good nights set Bed By 11 to done. Nothing else changes: a done log is never
+// set to missed, and nights that are not good keep whatever was logged.
+const G_BED = 23 * 60, G_SCORE = 80;
+function gTime(v){
+  if (typeof v === 'number') return new Date(v);
+  if (typeof v !== 'string' || !v) return null;
+  let t = v.trim().replace(' ', 'T');
+  if (!/[zZ]|[+-]\d\d:?\d\d$/.test(t)) t += 'Z';
+  t = t.replace(/\.(\d+)(?=[zZ+-])/, (m, f) => '.' + (f + '00').slice(0, 3)); // Safari wants 3 fraction digits
+  const d = new Date(t);
+  return isNaN(d) ? null : d;
+}
+// Each night belongs to the evening it started: a start before noon is after midnight.
+function gNights(list){
+  const out = {};
+  for (const x of list){
+    const st = gTime(x && x.sleepStartTimestampGMT);
+    const secs = (x.deepSleepSeconds || 0) + (x.lightSleepSeconds || 0) + (x.remSleepSeconds || 0);
+    if (!st || secs <= 0) continue;
+    const mins = st.getHours() * 60 + st.getMinutes();
+    const day = mins < 12 * 60 ? addDays(ymd(st), -1) : ymd(st);
+    const score = x.sleepScores && typeof x.sleepScores.overallScore === 'number' ? x.sleepScores.overallScore : null;
+    const byBed = mins >= 12 * 60 && mins <= G_BED, byScore = score !== null && score >= G_SCORE;
+    const prev = out[day];
+    if (!prev || secs > prev.secs) out[day] = {secs, byBed, byScore};
+  }
+  return out;
+}
+async function importGarmin(files){
+  const t = byId('bed-by-11') || S.trackers.find(x => /bed/i.test(x.name));
+  if (!t){ alert('No "Bed By 11" habit found.'); return; }
+  let list = [];
+  try { for (const f of files){ const d = JSON.parse(await f.text()); if (Array.isArray(d)) list = list.concat(d); } }
+  catch (err){ alert('Could not read a file: ' + err.message); return; }
+  const nights = gNights(list), days = Object.keys(nights).sort();
+  if (!days.length){ alert('No Garmin sleep nights found. Pick the files whose names end in sleepData.json.'); return; }
+  const good = days.filter(d => nights[d].byBed || nights[d].byScore);
+  applyGood(t, good, `Garmin: ${days.length} nights, ${days[0]} to ${days[days.length-1]}.\n` +
+    `Good nights: ${good.length} (asleep by 23:00: ${good.filter(d => nights[d].byBed).length}; score ${G_SCORE}+: ${good.filter(d => nights[d].byScore).length}).`);
+}
+// A code holds one bit per night from a start date: GARMIN1-YYYYMMDD-<base64url>.
+function decodeGarmin(text){
+  const m = /GARMIN1-(\d{8})-([A-Za-z0-9_-]+)/.exec(text || ''); if (!m) return null;
+  const start = `${m[1].slice(0,4)}-${m[1].slice(4,6)}-${m[1].slice(6)}`;
+  let b = m[2].replace(/-/g, '+').replace(/_/g, '/'); while (b.length % 4) b += '=';
+  let bin; try { bin = atob(b); } catch (e){ return null; }
+  const out = [];
+  for (let i = 0; i < bin.length * 8; i++) if (bin.charCodeAt(i >> 3) & (1 << (i & 7))) out.push(addDays(start, i));
+  return out;
+}
+function importGarminCode(){
+  const t = byId('bed-by-11') || S.trackers.find(x => /bed/i.test(x.name));
+  if (!t){ alert('No "Bed By 11" habit found.'); return; }
+  const txt = prompt('Paste the Garmin code (it starts with GARMIN1-).'); if (txt === null) return;
+  const good = decodeGarmin(txt);
+  if (!good || !good.length){ alert('No Garmin code found in what you pasted.'); return; }
+  applyGood(t, good, `Garmin code: ${good.length} good nights, ${good[0]} to ${good[good.length-1]}.`);
+}
+// Marks good nights done. Never changes a done mark, never sets missed.
+function applyGood(t, good, head){
+  const L = S.logs[t.id] || {};
+  const fromBlank = good.filter(d => L[d] === undefined), fromMissed = good.filter(d => L[d] === 0);
+  const msg = head + `\n\n${t.name} changes:\n• blank → done: ${fromBlank.length}\n• missed → done: ${fromMissed.length}\n• already done: ${good.length - fromBlank.length - fromMissed.length}\n\n` +
+    `No done mark becomes missed. Apply?`;
+  if (!confirm(msg)) return;
+  for (const d of fromBlank.concat(fromMissed)) setLog(t, d, 1);
+  alert(`Done. ${fromBlank.length + fromMissed.length} nights marked done.`);
+  openSettings();
+}
+
 // Returns true when the file was handed off (share sheet completed, or download started).
 async function exportBackup(){
   const name = `habits-backup-${today()}.json`;
